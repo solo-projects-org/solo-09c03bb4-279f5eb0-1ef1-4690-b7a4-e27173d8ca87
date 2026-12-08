@@ -1,0 +1,18 @@
+services:
+  subject-vocab:
+    build: .
+    container_name: subject-vocab
+    ports:
+      - "8000:8000"
+    volumes:
+      - subject-data:/data
+      - ./samples:/samples:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/status')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  subject-data:

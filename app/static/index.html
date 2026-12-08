@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>跨馆主题码联合检索</title>
+<style>
+  :root { --border:#d0d7de; --bg:#f6f8fa; --ok:#1a7f37; --bad:#cf222e; --muted:#656d76; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "PingFang SC","Microsoft YaHei",system-ui,sans-serif; color:#1f2328; }
+  header { background:#0d50a5; color:#fff; padding:14px 24px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; font-size:13px; opacity:.85; }
+  main { max-width:1080px; margin:0 auto; padding:20px; display:grid; gap:18px; }
+  .card { border:1px solid var(--border); border-radius:10px; padding:16px 18px; background:#fff; }
+  .card h2 { margin:0 0 10px; font-size:16px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+  @media (max-width:860px){ .grid2{grid-template-columns:1fr;} }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th,td { border:1px solid var(--border); padding:6px 9px; text-align:left; vertical-align:top; }
+  th { background:var(--bg); }
+  code { background:var(--bg); padding:1px 5px; border-radius:4px; font-size:12.5px; }
+  input[type=text] { padding:7px 10px; border:1px solid var(--border); border-radius:6px; width:220px; }
+  button { padding:7px 16px; border:0; border-radius:6px; background:#0d50a5; color:#fff; cursor:pointer; }
+  button:hover { background:#0a3f83; }
+  button.secondary { background:#57606a; }
+  .hint { color:var(--muted); font-size:12.5px; line-height:1.7; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+  .badge.ok { background:#dafbe1; color:var(--ok); }
+  .badge.bad { background:#ffebe9; color:var(--bad); }
+  .badge.info { background:#ddf4ff; color:#0969da; }
+  .alert { border-radius:8px; padding:10px 14px; font-size:13.5px; margin-top:10px; white-space:pre-wrap; }
+  .alert.ok { background:#dafbe1; color:var(--ok); border:1px solid #aceebb; }
+  .alert.bad { background:#ffebe9; color:var(--bad); border:1px solid #ff8182; }
+  .libblock { margin-bottom:12px; }
+  .libblock h3 { margin:0 0 6px; font-size:14px; }
+  .leveltag { display:inline-block; min-width:46px; color:var(--muted); font-size:12px; }
+  .muted { color:var(--muted); }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .steps li { margin-bottom:4px; font-size:13px; }
+  .dir { font-size:11px; padding:1px 6px; border-radius:4px; background:var(--bg); color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>跨馆主题码联合检索</h1>
+  <p>各馆用自己的主题码编目（主题码 = 馆名:馆内编号）；沿同义链归并为同一主题，按馆检索同组代码与各层下位。</p>
+</header>
+<main>
+  <section class="card">
+    <h2>已发布词表状态</h2>
+    <div id="status" class="hint">加载中…</div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>① 整批换报某馆上下位关系</h2>
+      <p class="hint">表头 <code>broader,narrower</code>，两码必须同馆。整批替换该馆旧关系；若归并后成环则整批退回，旧词表继续供数。</p>
+      <form id="hierForm" class="row">
+        <input type="text" name="library" placeholder="馆名，如 LIBA" required>
+        <input type="file" name="file" accept=".csv,text/csv" required>
+        <button type="submit">提交换报</button>
+      </form>
+      <div id="hierResult"></div>
+    </section>
+
+    <section class="card">
+      <h2>② 替换跨馆同义对照</h2>
+      <p class="hint">表头 <code>code_a,code_b</code>，两端须来自不同馆。整份替换：撤掉的对照会让主题组重新拆开。可先
+        <a href="/api/export/synonyms" target="_blank">导出当前同义表</a> 修改后再传。</p>
+      <form id="synForm" class="row">
+        <input type="file" name="file" accept=".csv,text/csv" required>
+        <button type="submit">整份替换</button>
+      </form>
+      <div id="synResult"></div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>③ 查询在用主题码</h2>
+    <form id="queryForm" class="row">
+      <input type="text" name="code" placeholder="如 LIBA:101" required>
+      <button type="submit">查词</button>
+      <button type="button" class="secondary" id="demoBtn">试 LIBA:101</button>
+    </form>
+    <div id="queryResult"></div>
+  </section>
+
+  <section class="card">
+    <h2>换报/退回记录</h2>
+    <table>
+      <thead><tr><th>#</th><th>时间(UTC)</th><th>类型</th><th>文件</th><th>结果</th><th>说明</th></tr></thead>
+      <tbody id="historyBody"><tr><td colspan="6" class="muted">加载中…</td></tr></tbody>
+    </table>
+    <p class="hint">样例文件见仓库 <code>samples/</code>，含会成环被退回的 <code>reject_*.csv</code>。</p>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function refreshStatus() {
+  const s = await fetch('/api/status').then(r => r.json());
+  $('status').innerHTML =
+    `版本 <b>#${s.version}</b>（发布于 ${s.published_at ?? '—'}）　` +
+    `馆数 <b>${s.library_count}</b>：${s.libraries.map(x => `<code>${x}</code>`).join(' ') || '—'}<br>` +
+    `主题码 <b>${s.code_count}</b> 个，同义主题组 <b>${s.group_count}</b> 组，` +
+    `上下位记录 <b>${s.edge_count}</b> 条，同义对照 <b>${s.synonym_count}</b> 条`;
+  const rows = (s.history || []).map(h =>
+    `<tr><td>${h.seq}</td><td>${h.time}</td><td>${h.kind}${h.library ? ' / ' + h.library : ''}</td>` +
+    `<td><code>${h.filename}</code></td>` +
+    `<td><span class="badge ${h.status === 'published' ? 'ok' : 'bad'}">${h.status === 'published' ? '已发布' : '已退回'}</span></td>` +
+    `<td>${escapeHtml(h.detail)}</td></tr>`
+  ).join('');
+  $('historyBody').innerHTML = rows || '<tr><td colspan="6" class="muted">暂无记录</td></tr>';
+}
+
+function escapeHtml(x) {
+  return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function showResult(el, ok, html) {
+  el.innerHTML = `<div class="alert ${ok ? 'ok' : 'bad'}">${html}</div>`;
+}
+
+function cycleHtml(data) {
+  const steps = (data.cycle_steps || []);
+  if (!steps.length) return escapeHtml(data.reason || data.detail || '换报被退回');
+  const lis = steps.map(st => {
+    const dir = st.direction === 'up' ? '↑ 下位→上位' : st.direction === 'down' ? '↓ 上位→下位' : '≡ 同义';
+    return `<li><span class="dir">${dir}</span> <code>${escapeHtml(st.from_code)}</code> → ` +
+           `<code>${escapeHtml(st.to_code)}</code>　${escapeHtml(st.detail)}</li>`;
+  }).join('');
+  return `<b>${escapeHtml(data.reason || '换报被退回')}</b><br>按顺序绕回原主题的源记录：<ol class="steps">${lis}</ol>`;
+}
+
+async function upload(formId, url, formData, resultId) {
+  $(formId).querySelector('button').disabled = true;
+  try {
+    const resp = await fetch(url, { method: 'POST', body: formData });
+    const data = await resp.json();
+    if (data.status === 'published') {
+      showResult($(resultId), true,
+        `换报成功，已发布新版本 <b>#${data.version}</b>：上下位 ${data.edge_count} 条，同义 ${data.synonym_count} 条。`);
+    } else {
+      showResult($(resultId), false, cycleHtml(data));
+    }
+    await refreshStatus();
+  } catch (e) {
+    showResult($(resultId), false, '请求失败：' + escapeHtml(e));
+  } finally {
+    $(formId).querySelector('button').disabled = false;
+    $(formId).reset();
+  }
+}
+
+$('hierForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  upload('hierForm', '/api/replace/hierarchy', fd, 'hierResult');
+});
+$('synForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  upload('synForm', '/api/replace/synonyms', fd, 'synResult');
+});
+
+$('queryForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  doQuery(new FormData(e.target).get('code').trim());
+});
+$('demoBtn').addEventListener('click', () => {
+  $('queryForm').querySelector('input').value = 'LIBA:101';
+  doQuery('LIBA:101');
+});
+
+async function doQuery(code) {
+  const el = $('queryResult');
+  const resp = await fetch('/api/query/' + encodeURIComponent(code));
+  if (!resp.ok) {
+    const err = await resp.json();
+    showResult(el, false, escapeHtml(err.detail || '查询失败'));
+    return;
+  }
+  const d = await resp.json();
+  const libs = Object.keys(d.by_library).sort();
+  const libHtml = libs.map(lib => {
+    const b = d.by_library[lib];
+    const sg = b.same_group.map(c => `<code>${escapeHtml(c)}</code>`).join(' ') || '<span class="muted">无</span>';
+    const nar = b.narrower.map(n =>
+      `<div><span class="leveltag">第${n.level}层</span><code>${escapeHtml(n.code)}</code></div>`).join('')
+      || '<span class="muted">无</span>';
+    return `<div class="libblock"><h3>馆 ${escapeHtml(lib)}</h3>` +
+      `<table><tr><th style="width:140px">同组（同主题）代码</th><td>${sg}</td></tr>` +
+      `<tr><th>各层下位码</th><td>${nar}</td></tr></table></div>`;
+  }).join('');
+  el.innerHTML = `<div class="alert ok">查询 <code>${escapeHtml(d.query)}</code>：` +
+    `所属同义主题组 <b>#${d.group_id}</b>，同组代码 ${d.group_codes.map(c => `<code>${escapeHtml(c)}</code>`).join(' ')}，` +
+    `每个码只列一次。</div>${libHtml}`;
+}
+
+refreshStatus();
+</script>
+</body>
+</html>
