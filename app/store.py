@@ -31,12 +31,14 @@ def _records_from_dicts(raw_edges: list[dict], raw_links: list[dict]) -> tuple[l
 class HistoryEntry:
     seq: int
     time: str
-    kind: str                 # hierarchy | synonym
+    kind: str                 # hierarchy | synonym | bootstrap
     library: str | None
     filename: str
     status: str               # published | rejected
     detail: str
     cycle_steps: list[dict] = field(default_factory=list)
+    # 新版环路证据的核对元信息（方向/步数/锚点等）；旧 state.json 无此键时取默认值。
+    cycle_meta: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {
@@ -44,6 +46,7 @@ class HistoryEntry:
             "library": self.library, "filename": self.filename,
             "status": self.status, "detail": self.detail,
             "cycle_steps": self.cycle_steps,
+            "cycle_meta": self.cycle_meta,
         }
 
 
@@ -77,8 +80,13 @@ class Store:
         self._version = data.get("version", 1)
         self._published_at = data.get("published_at", _now())
         self._seq = data.get("next_seq", 1)
+        history_fields = set(HistoryEntry.__dataclass_fields__)
         for item in data.get("history", [])[-self.MAX_HISTORY:]:
-            self._history.append(HistoryEntry(**item))
+            # 兼容原 state.json：旧记录没有 cycle_meta 等新字段时走默认值；
+            # 忽略任何未知键，保证旧快照可启动、原记录保留。
+            self._history.append(
+                HistoryEntry(**{k: v for k, v in item.items() if k in history_fields})
+            )
 
     def _save_locked(self) -> None:
         self._data_dir.mkdir(parents=True, exist_ok=True)
@@ -172,14 +180,15 @@ class Store:
             try:
                 graph = build_graph(candidate_edges, self._links)
             except CycleError as exc:
+                steps = [vars(s) for s in exc.steps]
                 entry = self._record_history_locked(
                     kind="hierarchy", library=library, filename=filename,
                     status="rejected", detail=str(exc),
-                    cycle_steps=[vars(s) for s in exc.steps])
+                    cycle_steps=steps, cycle_meta=dict(exc.meta))
                 self._save_locked()
                 assert self._graph is old_graph
                 return {"status": "rejected", "reason": str(exc),
-                        "cycle_steps": [vars(s) for s in exc.steps],
+                        "cycle_steps": steps, "cycle_meta": dict(exc.meta),
                         "seq": entry.seq, "published_version": self._version}
 
             self._edges = list(graph.edges)
@@ -208,14 +217,15 @@ class Store:
             try:
                 graph = build_graph(self._edges, new_links)
             except CycleError as exc:
+                steps = [vars(s) for s in exc.steps]
                 entry = self._record_history_locked(
                     kind="synonym", library=None, filename=filename,
                     status="rejected", detail=str(exc),
-                    cycle_steps=[vars(s) for s in exc.steps])
+                    cycle_steps=steps, cycle_meta=dict(exc.meta))
                 self._save_locked()
                 assert self._graph is old_graph
                 return {"status": "rejected", "reason": str(exc),
-                        "cycle_steps": [vars(s) for s in exc.steps],
+                        "cycle_steps": steps, "cycle_meta": dict(exc.meta),
                         "seq": entry.seq, "published_version": self._version}
 
             self._links = list(graph.links)

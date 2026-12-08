@@ -38,7 +38,22 @@
   .muted { color:var(--muted); }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   .steps li { margin-bottom:4px; font-size:13px; }
-  .dir { font-size:11px; padding:1px 6px; border-radius:4px; background:var(--bg); color:var(--muted); }
+  .dir { font-size:11px; padding:1px 6px; border-radius:4px; background:var(--bg); color:var(--muted); white-space:nowrap; }
+  .dir.up { background:#fff1e5; color:#b35900; }
+  .dir.down { background:#ddf4ff; color:#0969da; }
+  .dir.synonym { background:#f3e8ff; color:#8250df; }
+  .linkbtn { background:none; border:0; color:#0969da; padding:0; font-size:12.5px; text-decoration:underline; cursor:pointer; }
+  .linkbtn:hover { color:#0a3f83; }
+  .evrow td { background:#fbfdff; padding:0 14px 12px; }
+  .evbox { border:1px solid var(--border); border-radius:8px; padding:10px 12px; background:#fff; }
+  .evbox.unverifiable { border-color:#d4a72c; background:#fff8c5; }
+  .evhead { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; }
+  .evsteps { margin:6px 0 0; padding-left:22px; }
+  .evsteps li { margin-bottom:7px; line-height:1.6; }
+  .prov { color:#57606a; font-size:12px; }
+  .stepdetail { color:var(--muted); font-size:12px; }
+  .badge.warn { background:#fff8c5; color:#9a6700; }
+  tr.histrow { cursor:default; }
 </style>
 </head>
 <body>
@@ -89,9 +104,11 @@
   <section class="card">
     <h2>换报/退回记录</h2>
     <table>
-      <thead><tr><th>#</th><th>时间(UTC)</th><th>类型</th><th>文件</th><th>结果</th><th>说明</th></tr></thead>
-      <tbody id="historyBody"><tr><td colspan="6" class="muted">加载中…</td></tr></tbody>
+      <thead><tr><th>#</th><th>时间(UTC)</th><th>类型</th><th>文件</th><th>结果</th><th>说明</th><th>环路证据</th></tr></thead>
+      <tbody id="historyBody"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody>
     </table>
+    <p class="hint">退回记录的“环路证据”可展开逐步核对：每步列出起止主题码、源文件与 CSV 行号。
+      早期版本留下的混向/未闭合证据会被标为 <span class="badge warn">不可核对</span>，原始记录仍保留。</p>
     <p class="hint">样例文件见仓库 <code>samples/</code>，含会成环被退回的 <code>reject_*.csv</code>。</p>
   </section>
 </main>
@@ -106,32 +123,96 @@ async function refreshStatus() {
     `馆数 <b>${s.library_count}</b>：${s.libraries.map(x => `<code>${x}</code>`).join(' ') || '—'}<br>` +
     `主题码 <b>${s.code_count}</b> 个，同义主题组 <b>${s.group_count}</b> 组，` +
     `上下位记录 <b>${s.edge_count}</b> 条，同义对照 <b>${s.synonym_count}</b> 条`;
-  const rows = (s.history || []).map(h =>
-    `<tr><td>${h.seq}</td><td>${h.time}</td><td>${h.kind}${h.library ? ' / ' + h.library : ''}</td>` +
-    `<td><code>${h.filename}</code></td>` +
-    `<td><span class="badge ${h.status === 'published' ? 'ok' : 'bad'}">${h.status === 'published' ? '已发布' : '已退回'}</span></td>` +
-    `<td>${escapeHtml(h.detail)}</td></tr>`
-  ).join('');
-  $('historyBody').innerHTML = rows || '<tr><td colspan="6" class="muted">暂无记录</td></tr>';
+  const rows = (s.history || []).map(h => {
+    const hasEv = Array.isArray(h.cycle_steps) && h.cycle_steps.length > 0;
+    const toggle = hasEv
+      ? `<button type="button" class="linkbtn" onclick="toggleEvidence(${h.seq})">展开证据（${h.cycle_steps.length} 步）</button>`
+      : '<span class="muted">—</span>';
+    const main =
+      `<tr class="histrow"><td>${h.seq}</td><td>${h.time}</td>` +
+      `<td>${h.kind}${h.library ? ' / ' + h.library : ''}</td>` +
+      `<td><code>${escapeHtml(h.filename)}</code></td>` +
+      `<td><span class="badge ${h.status === 'published' ? 'ok' : 'bad'}">${h.status === 'published' ? '已发布' : '已退回'}</span></td>` +
+      `<td>${escapeHtml(h.detail)}</td><td>${toggle}</td></tr>`;
+    const ev = hasEv
+      ? `<tr id="ev-${h.seq}" class="evrow" hidden><td colspan="7">${evidenceHtml(h.cycle_steps)}</td></tr>`
+      : '';
+    return main + ev;
+  }).join('');
+  $('historyBody').innerHTML = rows || '<tr><td colspan="7" class="muted">暂无记录</td></tr>';
+}
+
+function toggleEvidence(seq) {
+  const row = document.getElementById('ev-' + seq);
+  if (row) row.hidden = !row.hidden;
 }
 
 function escapeHtml(x) {
-  return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  return String(x ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 
 function showResult(el, ok, html) {
   el.innerHTML = `<div class="alert ${ok ? 'ok' : 'bad'}">${html}</div>`;
 }
 
+// 与 app.graph.verify_cycle_steps 同一套核对规则：
+// 相邻步首尾相接、末步回到首步起点、至少一步上下位、上下位方向全统一。
+// 用于把历史里的旧证据标为“不可核对”，但原样保留步骤记录。
+function verifyCycle(steps) {
+  const issues = [];
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { ok: false, issues: ['没有环路步骤记录'], dir: null };
+  }
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i] || {};
+    if (!st.from_code || !st.to_code) issues.push(`第 ${i + 1} 步缺少起止主题码`);
+    if (i > 0 && steps[i - 1].to_code !== st.from_code) {
+      issues.push(`第 ${i} 步与第 ${i + 1} 步首尾不接：${steps[i - 1].to_code} ≠ ${st.from_code}`);
+    }
+  }
+  const firstFrom = steps[0].from_code;
+  const lastTo = steps[steps.length - 1].to_code;
+  if (lastTo !== firstFrom) {
+    issues.push(`证据未闭合：起点 ${firstFrom}，末步终点 ${lastTo}，没有回到起点`);
+  }
+  const dirs = new Set(steps.filter(s => s.kind === 'hierarchy').map(s => s.direction).filter(Boolean));
+  if (!steps.some(s => s.kind === 'hierarchy')) {
+    issues.push('证据中没有上下位关系步骤，仅同义成圈不应退回');
+  } else if (dirs.size !== 1) {
+    issues.push(`上下位方向混向（${[...dirs].join('/') || '无'}）：各上下位步必须统一向上或统一向下`);
+  }
+  return { ok: issues.length === 0, issues, dir: dirs.size === 1 ? [...dirs][0] : null };
+}
+
+function stepLi(st, i) {
+  const dirText = st.direction === 'up' ? '↑ 统一向上（下位→上位）'
+    : st.direction === 'down' ? '↓ 统一向下（上位→下位）'
+    : '≡ 同义（可双向）';
+  const prov = st.source
+    ? `<code class="prov">${escapeHtml(st.source)}:${st.line ?? '?'}</code>`
+    : '<span class="muted">来源文件/行号缺失</span>';
+  return `<li><span class="dir ${escapeHtml(st.direction || '')}">${dirText}</span> ` +
+    `<code>${escapeHtml(st.from_code)}</code> → <code>${escapeHtml(st.to_code)}</code> ` +
+    `<span class="provline">${prov}</span>` +
+    `<div class="stepdetail">${escapeHtml(st.detail || '')}</div></li>`;
+}
+
+function evidenceHtml(steps) {
+  const v = verifyCycle(steps);
+  const head = v.ok
+    ? `<div class="evhead"><span class="badge ok">可核对闭环</span>` +
+      `<span class="hint">${steps.length} 步首尾相接并回到起点，上下位统一${v.dir === 'up' ? '向上' : '向下'}；可按源文件行号逐条更正 CSV。</span></div>`
+    : `<div class="evhead"><span class="badge warn">不可核对（旧证据）</span>` +
+      `<span class="hint">${escapeHtml(v.issues.join('；'))}。以下为原始记录，保留备查。</span></div>`;
+  return `<div class="evbox ${v.ok ? '' : 'unverifiable'}">${head}` +
+         `<ol class="steps evsteps">${steps.map((st, i) => stepLi(st, i)).join('')}</ol></div>`;
+}
+
 function cycleHtml(data) {
-  const steps = (data.cycle_steps || []);
+  const steps = data.cycle_steps || [];
   if (!steps.length) return escapeHtml(data.reason || data.detail || '换报被退回');
-  const lis = steps.map(st => {
-    const dir = st.direction === 'up' ? '↑ 下位→上位' : st.direction === 'down' ? '↓ 上位→下位' : '≡ 同义';
-    return `<li><span class="dir">${dir}</span> <code>${escapeHtml(st.from_code)}</code> → ` +
-           `<code>${escapeHtml(st.to_code)}</code>　${escapeHtml(st.detail)}</li>`;
-  }).join('');
-  return `<b>${escapeHtml(data.reason || '换报被退回')}</b><br>按顺序绕回原主题的源记录：<ol class="steps">${lis}</ol>`;
+  return `<b>${escapeHtml(data.reason || '换报被退回')}</b><br>` +
+    `<div style="margin-top:8px">${evidenceHtml(steps)}</div>`;
 }
 
 async function upload(formId, url, formData, resultId) {
@@ -146,6 +227,10 @@ async function upload(formId, url, formData, resultId) {
       showResult($(resultId), false, cycleHtml(data));
     }
     await refreshStatus();
+    if (data.status === 'rejected' && data.seq) {
+      const evRow = document.getElementById('ev-' + data.seq);
+      if (evRow) evRow.hidden = false;
+    }
   } catch (e) {
     showResult($(resultId), false, '请求失败：' + escapeHtml(e));
   } finally {
